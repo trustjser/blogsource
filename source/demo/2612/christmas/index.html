@@ -2,11 +2,11 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>图图的魔法圣诞树</title>
     <script src="./tailwindcss.3.4.17.js"></script>
     <style>
-        /* 全局防选中、防高亮闪烁设置 */
+        /* 全局防选中、防点击高亮闪烁设置 */
         * {
             box-sizing: border-box;
             -webkit-tap-highlight-color: transparent;
@@ -27,6 +27,8 @@
             width: 100vw;
             height: 100vh;
             height: 100dvh;
+            display: flex;
+            flex-direction: column;
         }
 
         /* 画布层叠管理：背景/特效层全部 pointer-events: none */
@@ -39,28 +41,56 @@
         }
         #bg-canvas { z-index: 1; }
         #fx-canvas { z-index: 20; }
-        #draw-canvas { z-index: 30; touch-action: none; }
+        #draw-canvas { z-index: 26; touch-action: none; }
         #draw-canvas.drawing-active {
             pointer-events: auto;
             cursor: crosshair;
         }
 
-        /* 主舞台 */
+        /* 1. 顶部提示区域 (flex-shrink: 0，不遮挡树顶) */
+        .top-bar {
+            position: relative;
+            z-index: 30;
+            flex-shrink: 0;
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            padding: max(10px, env(safe-area-inset-top)) 12px 4px;
+            pointer-events: none;
+        }
+        .header-hint {
+            font-size: 12.5px;
+            color: rgba(226, 232, 240, 0.85);
+            background: rgba(15, 20, 34, 0.65);
+            backdrop-filter: blur(10px);
+            padding: 5px 14px;
+            border-radius: 9999px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 100%;
+        }
+
+        /* 2. 中间主舞台：自动填充剩余高度并缩放圣诞树 */
         #stage {
             position: relative;
             z-index: 10;
+            flex: 1;
+            min-height: 0;
             width: 100%;
-            height: 100%;
             display: flex;
-            flex-direction: column;
             align-items: center;
             justify-content: center;
-            padding: 46px 12px 92px;
+            padding: 4px 10px;
+            overflow: hidden;
         }
 
         .tree-wrapper {
             position: relative;
-            width: min(92vw, 500px);
+            height: 100%;
+            max-height: 100%;
+            max-width: 96vw;
             aspect-ratio: 420 / 530;
             display: flex;
             align-items: center;
@@ -70,6 +100,8 @@
         .tree-svg {
             width: 100%;
             height: 100%;
+            max-width: 100%;
+            max-height: 100%;
             overflow: visible;
         }
 
@@ -104,7 +136,6 @@
             will-change: opacity;
         }
 
-        /* Hover 仅对内部 visual-inner 做平滑缩放，外层 hitbox-group 绝对静止 */
         .hitbox-group:hover .visual-inner {
             transform: scale(1.055);
         }
@@ -133,7 +164,6 @@
             100% { opacity: 0.78; }
         }
 
-        /* 背景粉笔涂鸦静态呼吸 (非交互层) */
         .chalk-doodle {
             pointer-events: none;
             opacity: 0.82;
@@ -142,72 +172,97 @@
         /* 祝福提示条 Toast */
         #toast {
             position: fixed;
-            top: 18px;
+            top: max(48px, calc(env(safe-area-inset-top) + 38px));
             left: 50%;
             transform: translateX(-50%) translateY(-140%);
             z-index: 60;
-            background: rgba(20, 24, 38, 0.9);
+            background: rgba(20, 24, 38, 0.92);
             backdrop-filter: blur(12px);
             border: 1px solid rgba(253, 224, 71, 0.45);
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
             color: #fef08a;
-            padding: 10px 22px;
+            padding: 8px 18px;
             border-radius: 9999px;
-            font-size: 15px;
+            font-size: 13.5px;
             font-weight: 600;
             white-space: nowrap;
-            transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+            transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
             opacity: 0;
             pointer-events: none;
+            max-width: 92vw;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         #toast.show {
             transform: translateX(-50%) translateY(0);
             opacity: 1;
         }
 
-        /* 顶部轻量提示 */
-        .header-hint {
-            position: fixed;
-            top: 12px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 15;
-            font-size: 12.5px;
-            color: rgba(226, 232, 240, 0.75);
-            background: rgba(15, 20, 34, 0.55);
-            padding: 5px 14px;
-            border-radius: 9999px;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            pointer-events: none;
-            white-space: nowrap;
+        /* 3. 统一底部停靠容器 (Bottom Dock)
+           子工具栏与主工具栏同处一个 flex column 中，彻底杜绝移动端遮挡 */
+        .bottom-dock {
+            position: relative;
+            z-index: 35;
+            flex-shrink: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px max(12px, env(safe-area-inset-bottom));
         }
 
-        /* 底部玻璃拟态控制栏 */
+        /* 二级工具条：正常文档流，默认隐藏不占位，激活时在主工具栏正上方展开 */
+        .sub-toolbar {
+            display: none;
+            align-items: center;
+            justify-content: flex-start;
+            gap: 8px;
+            padding: 7px 12px;
+            background: rgba(22, 27, 44, 0.92);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 9999px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+            max-width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            scrollbar-width: none;
+            white-space: nowrap;
+        }
+        .sub-toolbar::-webkit-scrollbar {
+            display: none;
+        }
+        .sub-toolbar.open {
+            display: flex;
+            animation: dockSlideUp 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        @keyframes dockSlideUp {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* 主控制栏：玻璃拟态圆角卡片，移动端自动换行居中 */
         .control-bar {
-            position: fixed;
-            bottom: 14px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 50;
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             justify-content: center;
-            gap: 8px;
-            padding: 9px 14px;
-            background: rgba(18, 22, 36, 0.84);
-            backdrop-filter: blur(14px);
+            gap: 7px;
+            padding: 8px 12px;
+            background: rgba(18, 22, 36, 0.86);
+            backdrop-filter: blur(12px);
             border: 1px solid rgba(255, 255, 255, 0.14);
             border-radius: 22px;
-            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
-            max-width: calc(100vw - 20px);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+            max-width: 100%;
         }
 
         .ctrl-btn {
             display: inline-flex;
             align-items: center;
-            gap: 5px;
-            padding: 8px 13px;
+            gap: 4px;
+            padding: 7px 12px;
             border-radius: 9999px;
             font-size: 13px;
             font-weight: 600;
@@ -217,6 +272,7 @@
             cursor: pointer;
             transition: background-color 0.2s ease, transform 0.15s ease, border-color 0.2s ease;
             white-space: nowrap;
+            flex-shrink: 0;
         }
         .ctrl-btn:hover {
             background: rgba(255, 255, 255, 0.18);
@@ -230,34 +286,6 @@
             color: #fff;
         }
 
-        /* 二级工具条 */
-        .sub-toolbar {
-            position: fixed;
-            bottom: 78px;
-            left: 50%;
-            transform: translateX(-50%) translateY(14px);
-            z-index: 48;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 8px 16px;
-            background: rgba(22, 27, 44, 0.92);
-            backdrop-filter: blur(14px);
-            border: 1px solid rgba(255, 255, 255, 0.16);
-            border-radius: 9999px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-            opacity: 0;
-            pointer-events: none;
-            transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-            max-width: calc(100vw - 20px);
-            overflow-x: auto;
-        }
-        .sub-toolbar.open {
-            opacity: 1;
-            pointer-events: auto;
-            transform: translateX(-50%) translateY(0);
-        }
-
         .color-dot {
             width: 24px;
             height: 24px;
@@ -268,8 +296,25 @@
             flex-shrink: 0;
         }
         .color-dot.selected {
-            transform: scale(1.22);
+            transform: scale(1.2);
             border-color: #fff;
+        }
+
+        .size-btn {
+            padding: 4px 10px;
+            border-radius: 9999px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #e2e8f0;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .size-btn.selected {
+            background: rgba(139, 92, 246, 0.45);
+            border-color: #c4b5fd;
+            color: #fff;
         }
 
         .stamp-btn {
@@ -289,7 +334,7 @@
         .stamp-btn.selected {
             background: rgba(253, 224, 71, 0.25);
             border-color: #fde047;
-            transform: scale(1.12);
+            transform: scale(1.1);
         }
 
         /* 贴纸装饰层 */
@@ -314,33 +359,58 @@
             to { transform: translate(-50%, -50%) scale(1); }
         }
 
+        /* 移动端紧凑样式 */
         @media (max-width: 640px) {
-            .ctrl-btn { padding: 7px 10px; font-size: 12px; }
-            .control-bar { gap: 6px; padding: 8px 10px; bottom: 10px; }
-            .sub-toolbar { bottom: 112px; }
-            #stage { padding-bottom: 118px; }
+            .header-hint {
+                font-size: 11.5px;
+                padding: 4px 12px;
+            }
+            .bottom-dock {
+                gap: 6px;
+                padding: 6px 8px max(10px, env(safe-area-inset-bottom));
+            }
+            .control-bar {
+                gap: 5px;
+                padding: 7px 9px;
+                border-radius: 18px;
+                width: 100%;
+            }
+            .ctrl-btn {
+                padding: 6px 9px;
+                font-size: 11.5px;
+            }
+            .sub-toolbar {
+                padding: 6px 10px;
+                gap: 7px;
+            }
+            .stamp-btn {
+                width: 30px;
+                height: 30px;
+                font-size: 15px;
+            }
         }
     </style>
 </head>
 <body>
 
-    <div class="header-hint">✨ 点彩色树条弹琴，点紫星放烟花，点礼物拆惊喜</div>
-    <div id="toast">🎄 图图圣诞快乐！这是你做的超棒圣诞树！</div>
-
     <!-- 背景星空与飘雪画布 -->
     <canvas id="bg-canvas" class="canvas-layer"></canvas>
 
-    <!-- 主舞台：SVG 忠实还原图图的手工纸条圣诞树 -->
+    <!-- 祝福弹窗提示 -->
+    <div id="toast">🎄 图图圣诞快乐！这是你做的超棒圣诞树！</div>
+
+    <!-- 1. 顶部提示区域 -->
+    <header class="top-bar">
+        <div class="header-hint">✨ 点彩色树条弹琴，点紫星放烟花，点礼物拆惊喜</div>
+    </header>
+
+    <!-- 2. 主舞台：SVG 忠实还原图图的手工纸条圣诞树 -->
     <main id="stage">
         <div class="tree-wrapper">
             <svg id="tree-svg" class="tree-svg" viewBox="0 0 420 530" xmlns="http://www.w3.org/2000/svg">
                 <defs>
-                    <!-- 预渲染柔光滤镜（仅在静态层或预渲染发光层中使用，避免 hover 动态切换） -->
                     <filter id="blur-glow" x="-40%" y="-40%" width="180%" height="180%">
                         <feGaussianBlur stdDeviation="8" />
-                    </filter>
-                    <filter id="blur-soft" x="-30%" y="-30%" width="160%" height="160%">
-                        <feGaussianBlur stdDeviation="4" />
                     </filter>
                     <linearGradient id="trunk-grad" x1="0" y1="0" x2="1" y2="0">
                         <stop offset="0%" stop-color="#8c6239" />
@@ -349,7 +419,7 @@
                     </linearGradient>
                 </defs>
 
-                <!-- 1. 非交互粉笔涂鸦层（pointer-events: none，永不干扰悬停） -->
+                <!-- 非交互粉笔涂鸦层 -->
                 <g class="chalk-doodle" fill="none" stroke-linecap="round" stroke-linejoin="round">
                     <!-- 右上白色爱心 -->
                     <path d="M242,46 C235,30 218,32 222,48 C226,61 242,72 242,72 C242,72 258,61 262,48 C266,32 249,30 242,46 Z"
@@ -398,12 +468,11 @@
                     <path d="M242,402 C268,392 296,396 326,388" stroke="#a855f7" stroke-width="3.4" />
                 </g>
 
-                <!-- 2. 棕色矩形树干 -->
+                <!-- 棕色矩形树干 -->
                 <rect x="182" y="382" width="52" height="82" rx="4" fill="url(#trunk-grad)" stroke="#6d4a28" stroke-width="1.5" style="pointer-events:none;" />
 
-                <!-- 3. 8层倾斜彩色纸条 (从下往上 C5 -> C6 音阶，每层均为静止 hitbox + 无指针 visual-inner) -->
+                <!-- 8层倾斜彩色纸条 (从下往上 C5 -> C6 音阶) -->
                 <g id="tree-strips">
-                    <!-- 第8层 (最底, 最宽红橙, C5) -->
                     <g class="hitbox-group tree-strip" data-note="523.25" data-color="#f87171" data-idx="0">
                         <rect class="hit-area" x="42" y="335" width="340" height="42" rx="6" />
                         <g class="visual-inner">
@@ -414,7 +483,6 @@
                         </g>
                     </g>
 
-                    <!-- 第7层 (宝蓝, D5) -->
                     <g class="hitbox-group tree-strip" data-note="587.33" data-color="#60a5fa" data-idx="1">
                         <rect class="hit-area" x="62" y="299" width="300" height="38" rx="6" />
                         <g class="visual-inner">
@@ -424,7 +492,6 @@
                         </g>
                     </g>
 
-                    <!-- 第6层 (青绿, E5) -->
                     <g class="hitbox-group tree-strip" data-note="659.25" data-color="#2dd4bf" data-idx="2">
                         <rect class="hit-area" x="82" y="263" width="264" height="38" rx="6" />
                         <g class="visual-inner">
@@ -435,7 +502,6 @@
                         </g>
                     </g>
 
-                    <!-- 第5层 (红橙, F5) -->
                     <g class="hitbox-group tree-strip" data-note="698.46" data-color="#fca5a5" data-idx="3">
                         <rect class="hit-area" x="100" y="227" width="226" height="38" rx="6" />
                         <g class="visual-inner">
@@ -446,7 +512,6 @@
                         </g>
                     </g>
 
-                    <!-- 第4层 (宝蓝, G5) -->
                     <g class="hitbox-group tree-strip" data-note="783.99" data-color="#93c5fd" data-idx="4">
                         <rect class="hit-area" x="122" y="193" width="178" height="36" rx="6" />
                         <g class="visual-inner">
@@ -456,7 +521,6 @@
                         </g>
                     </g>
 
-                    <!-- 第3层 (亮绿, A5) -->
                     <g class="hitbox-group tree-strip" data-note="880.00" data-color="#86efac" data-idx="5">
                         <rect class="hit-area" x="144" y="161" width="130" height="34" rx="6" />
                         <g class="visual-inner">
@@ -466,7 +530,6 @@
                         </g>
                     </g>
 
-                    <!-- 第2层 (浅青, B5) -->
                     <g class="hitbox-group tree-strip" data-note="987.77" data-color="#5eead4" data-idx="6">
                         <rect class="hit-area" x="158" y="135" width="102" height="31" rx="6" />
                         <g class="visual-inner">
@@ -476,7 +539,6 @@
                         </g>
                     </g>
 
-                    <!-- 第1层 (最顶, 冰蓝, C6) -->
                     <g class="hitbox-group tree-strip" data-note="1046.50" data-color="#bae6fd" data-idx="7">
                         <rect class="hit-area" x="176" y="109" width="70" height="31" rx="6" />
                         <g class="visual-inner">
@@ -486,13 +548,11 @@
                     </g>
                 </g>
 
-                <!-- 4. 树顶大紫色五角星 (静止圆形碰撞盒 + 预渲染柔和发光层) -->
+                <!-- 树顶大紫色五角星 -->
                 <g id="top-star" class="hitbox-group" transform="translate(206, 80)">
                     <circle class="hit-area" cx="0" cy="0" r="38" />
                     <g class="visual-inner">
-                        <!-- 常驻呼吸微光 -->
                         <circle class="star-ambient-glow" cx="0" cy="0" r="28" fill="#8b5cf6" filter="url(#blur-glow)" />
-                        <!-- Hover 增强金紫光晕 -->
                         <circle class="glow-layer" cx="0" cy="0" r="34" fill="#c084fc" filter="url(#blur-glow)" />
                         <polygon points="0,-32 9,-11 31,-9 14,6 19,28 0,16 -19,28 -14,6 -31,-9 -9,-11"
                                  fill="#8b5cf6" stroke="#ddd6fe" stroke-width="2" stroke-linejoin="round" />
@@ -501,7 +561,7 @@
                     </g>
                 </g>
 
-                <!-- 5. 左下角：发光粉笔签名 “图图” (静止碰撞盒) -->
+                <!-- 左下角：发光粉笔签名 “图图” -->
                 <g id="nameplate" class="hitbox-group" transform="translate(46, 450)">
                     <rect class="hit-area" x="-10" y="-8" width="106" height="58" rx="12" />
                     <g class="visual-inner">
@@ -512,8 +572,7 @@
                     </g>
                 </g>
 
-                <!-- 6. 右下角：两个可爱礼物盒 (静止矩形碰撞盒，彻底杜绝 hover 边缘狂闪) -->
-                <!-- 绿色礼物盒 -->
+                <!-- 右下角：两个可爱礼物盒 -->
                 <g id="gift-green" class="hitbox-group" transform="translate(268, 428)">
                     <rect class="hit-area" x="-8" y="-6" width="58" height="62" rx="8" />
                     <g class="visual-inner">
@@ -529,7 +588,6 @@
                     </g>
                 </g>
 
-                <!-- 橙色礼物盒 -->
                 <g id="gift-orange" class="hitbox-group" transform="translate(318, 428)">
                     <rect class="hit-area" x="-8" y="-6" width="58" height="62" rx="8" />
                     <g class="visual-inner">
@@ -551,41 +609,46 @@
     <!-- 贴纸装饰层 -->
     <div id="stamp-layer"></div>
 
-    <!-- 特效粒子画布 (烟花/彩纸/表情) -->
+    <!-- 特效粒子画布 -->
     <canvas id="fx-canvas" class="canvas-layer"></canvas>
 
     <!-- 自由粉笔涂鸦画布 -->
     <canvas id="draw-canvas" class="canvas-layer"></canvas>
 
-    <!-- 二级工具条：粉笔颜色 -->
-    <div id="chalk-toolbar" class="sub-toolbar">
-        <span class="text-xs text-slate-300 font-medium whitespace-nowrap">粉笔:</span>
-        <button class="color-dot selected" data-color="#f9a8d4" style="background:#f9a8d4;"></button>
-        <button class="color-dot" data-color="#fde047" style="background:#fde047;"></button>
-        <button class="color-dot" data-color="#c084fc" style="background:#c084fc;"></button>
-        <button class="color-dot" data-color="#ffffff" style="background:#ffffff;"></button>
-        <button class="color-dot" data-color="#67e8f9" style="background:#67e8f9;"></button>
-        <button id="btn-clear-draw" class="ctrl-btn text-xs py-1 px-3">🧹 擦除涂鸦</button>
-    </div>
+    <!-- 3. 统一底部停靠容器：子工具栏严格位于主工具栏上方，永不重叠 -->
+    <footer class="bottom-dock">
+        <!-- 二级工具条：粉笔选色与粗细 -->
+        <div id="chalk-toolbar" class="sub-toolbar">
+            <span class="text-xs text-slate-300 font-medium">粉笔:</span>
+            <button class="color-dot selected" data-color="#f9a8d4" style="background:#f9a8d4;" aria-label="粉色"></button>
+            <button class="color-dot" data-color="#fde047" style="background:#fde047;" aria-label="黄色"></button>
+            <button class="color-dot" data-color="#c084fc" style="background:#c084fc;" aria-label="紫色"></button>
+            <button class="color-dot" data-color="#ffffff" style="background:#ffffff;" aria-label="白色"></button>
+            <button class="color-dot" data-color="#67e8f9" style="background:#67e8f9;" aria-label="青色"></button>
+            <button class="color-dot" data-color="#4ade80" style="background:#4ade80;" aria-label="绿色"></button>
+            <button class="size-btn selected" data-size="4.5">细</button>
+            <button class="size-btn" data-size="9">粗</button>
+        </div>
 
-    <!-- 二级工具条：挂装饰贴纸 -->
-    <div id="stamp-toolbar" class="sub-toolbar">
-        <span class="text-xs text-slate-300 font-medium whitespace-nowrap">点击画面贴上:</span>
-        <button class="stamp-btn selected" data-stamp="⭐">⭐</button>
-        <button class="stamp-btn" data-stamp="💖">💖</button>
-        <button class="stamp-btn" data-stamp="🔔">🔔</button>
-        <button class="stamp-btn" data-stamp="❄️">❄️</button>
-        <button class="stamp-btn" data-stamp="🟡">🟡</button>
-    </div>
+        <!-- 二级工具条：挂装饰贴纸 -->
+        <div id="stamp-toolbar" class="sub-toolbar">
+            <span class="text-xs text-slate-300 font-medium">点画面贴上:</span>
+            <button class="stamp-btn selected" data-stamp="⭐">⭐</button>
+            <button class="stamp-btn" data-stamp="💖">💖</button>
+            <button class="stamp-btn" data-stamp="🔔">🔔</button>
+            <button class="stamp-btn" data-stamp="❄️">❄️</button>
+            <button class="stamp-btn" data-stamp="🟡">🟡</button>
+        </div>
 
-    <!-- 底部主控制栏 -->
-    <nav class="control-bar" aria-label="控制栏">
-        <button id="btn-music" class="ctrl-btn">🎵 演奏铃儿响叮当</button>
-        <button id="btn-chalk" class="ctrl-btn">🖍️ 粉笔涂鸦</button>
-        <button id="btn-stamp" class="ctrl-btn">🎨 挂装饰</button>
-        <button id="btn-snow" class="ctrl-btn">❄️ 下雪开关</button>
-        <button id="btn-clear" class="ctrl-btn">🧹 清除涂鸦/贴纸</button>
-    </nav>
+        <!-- 底部主控制栏 -->
+        <nav class="control-bar" aria-label="控制栏">
+            <button id="btn-music" class="ctrl-btn">🎵 演奏铃儿响叮当</button>
+            <button id="btn-chalk" class="ctrl-btn">🖍️ 粉笔涂鸦</button>
+            <button id="btn-stamp" class="ctrl-btn">🎨 挂装饰</button>
+            <button id="btn-snow" class="ctrl-btn">❄️ 下雪</button>
+            <button id="btn-clear" class="ctrl-btn">🧹 清除涂鸦/贴纸</button>
+        </nav>
+    </footer>
 
     <script>
         /* =========================================================
@@ -766,7 +829,7 @@
         }
 
         function spawnGiftSurprise(x, y) {
-            const emojis = ['🎄', '🎁', '✨', '⭐', '❄️', '💖'];
+            const emojis = ['🎄', '🎁', '⭐', '❤️', '🎅', '❄️'];
             for (let i = 0; i < 10; i++) {
                 const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.25;
                 const v = Math.random() * 5.2 + 4.2;
@@ -852,7 +915,6 @@
 
         strips.forEach(s => s.addEventListener('click', () => triggerStrip(s)));
 
-        // 顶部紫星点击：和弦 + 金紫烟花 + 光波点亮整棵树
         const topStar = document.getElementById('top-star');
         topStar.addEventListener('click', () => {
             playChord([523.25, 659.25, 783.99, 1046.5]);
@@ -870,7 +932,6 @@
             });
         });
 
-        // 礼物盒点击
         const blessings = [
             '🎁 哇！拆开了一份神秘圣诞礼物！',
             '🎄 图图圣诞快乐！天天开心！',
@@ -889,7 +950,6 @@
             });
         });
 
-        // “图图”签名点击
         const nameplate = document.getElementById('nameplate');
         nameplate.addEventListener('click', () => {
             playChord([587.33, 739.99, 880, 1174.66]);
@@ -938,7 +998,7 @@
         const stampToolbar = document.getElementById('stamp-toolbar');
         const stampLayer = document.getElementById('stamp-layer');
 
-        let chalkMode = false, isDrawing = false, chalkColor = '#f9a8d4', lastX = 0, lastY = 0;
+        let chalkMode = false, isDrawing = false, chalkColor = '#f9a8d4', chalkSize = 4.5, lastX = 0, lastY = 0;
         let stampMode = false, currentStamp = '⭐';
 
         function setChalkMode(active) {
@@ -967,6 +1027,14 @@
             });
         });
 
+        document.querySelectorAll('.size-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.size-btn').forEach(b => b.classList.remove('selected'));
+                btn.classList.add('selected');
+                chalkSize = parseFloat(btn.dataset.size);
+            });
+        });
+
         document.querySelectorAll('.stamp-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 document.querySelectorAll('.stamp-btn').forEach(b => b.classList.remove('selected'));
@@ -975,13 +1043,9 @@
             });
         });
 
-        document.getElementById('btn-clear-draw').addEventListener('click', () => {
-            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
-        });
-
         document.getElementById('btn-snow').addEventListener('click', (e) => {
             snowEnabled = !snowEnabled;
-            e.currentTarget.textContent = snowEnabled ? '❄️ 下雪开关' : '❄️ 已关雪';
+            e.currentTarget.textContent = snowEnabled ? '❄️ 下雪' : '❄️ 已关雪';
             initSnow();
         });
 
@@ -1006,7 +1070,7 @@
             const p = getPos(e);
             drawCtx.save();
             drawCtx.strokeStyle = chalkColor;
-            drawCtx.lineWidth = 4.5;
+            drawCtx.lineWidth = chalkSize;
             drawCtx.lineCap = 'round';
             drawCtx.lineJoin = 'round';
             drawCtx.beginPath();
@@ -1028,7 +1092,7 @@
             const p = getPos(e);
             drawCtx.save();
             drawCtx.strokeStyle = chalkColor;
-            drawCtx.lineWidth = 4.5;
+            drawCtx.lineWidth = chalkSize;
             drawCtx.lineCap = 'round';
             drawCtx.lineJoin = 'round';
             drawCtx.beginPath();
