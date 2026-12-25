@@ -1,0 +1,66 @@
+name: Deploy Hexo Blog
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-hexo-blog
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node12-npm-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node12-npm-
+
+      - name: Install dependencies and generate site
+        # Hexo 3.9.0 has a known Node 14+ Transform autoDestroy bug that silently
+        # writes 0-byte files in public/. Run the build in Node 12 via Docker to
+        # isolate the legacy runtime from the host runner OS.
+        run: |
+          mkdir -p "$HOME/.npm"
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$HOME/.npm:/tmp/.npm" \
+            -w /workspace \
+            -e HOME=/tmp \
+            -e TZ=Asia/Shanghai \
+            -e npm_config_cache=/tmp/.npm \
+            node:12-bullseye \
+            sh -c "npm ci && npm run gen"
+
+      - name: Verify generated output
+        run: |
+          if [ ! -s public/index.html ] || [ ! -s public/CNAME ]; then
+            echo "::error::Generated site files are missing or empty (0 bytes)."
+            exit 1
+          fi
+          echo "Generated $(find public -type f | wc -l) files in public/"
+
+      - name: Deploy to lyaner/lyaner.github.io
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          deploy_key: ${{ secrets.DEPLOY_KEY }}
+          external_repository: lyaner/lyaner.github.io
+          publish_branch: master
+          publish_dir: ./public
+          user_name: github-actions[bot]
+          user_email: github-actions[bot]@users.noreply.github.com
+          commit_message: "Site updated: ${{ github.sha }}"

@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>图图的魔法圣诞树</title>
+    <script src="./tailwindcss.3.4.17.js"></script>
+    <style>
+        /* 全局防选中、防高亮闪烁设置 */
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            outline: none;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #12151e;
+            background-image:
+                radial-gradient(circle at 50% 35%, rgba(42, 48, 72, 0.45) 0%, rgba(16, 19, 28, 0.95) 75%),
+                radial-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 0);
+            background-size: 100% 100%, 24px 24px;
+            font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Rounded Mplus 1c", sans-serif;
+            color: #fff;
+            width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+        }
+
+        /* 画布层叠管理：背景/特效层全部 pointer-events: none */
+        .canvas-layer {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        #bg-canvas { z-index: 1; }
+        #fx-canvas { z-index: 20; }
+        #draw-canvas { z-index: 30; touch-action: none; }
+        #draw-canvas.drawing-active {
+            pointer-events: auto;
+            cursor: crosshair;
+        }
+
+        /* 主舞台 */
+        #stage {
+            position: relative;
+            z-index: 10;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 46px 12px 92px;
+        }
+
+        .tree-wrapper {
+            position: relative;
+            width: min(92vw, 500px);
+            aspect-ratio: 420 / 530;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .tree-svg {
+            width: 100%;
+            height: 100%;
+            overflow: visible;
+        }
+
+        /* =========================================================
+           核心防闪烁架构 (STRICT ANTI-FLICKER)
+           - .hitbox-group 负责接收所有 hover/click 事件，自身永远静止不变形
+           - .visual-inner 及其所有子元素强制 pointer-events: none
+           - 发光效果通过预渲染的 .glow-layer 的 opacity 平滑过渡，不触碰昂贵滤镜切换
+           ========================================================= */
+        .hitbox-group {
+            cursor: pointer;
+            outline: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .hitbox-group .hit-area {
+            fill: transparent;
+            pointer-events: all;
+        }
+        .visual-inner,
+        .visual-inner * {
+            pointer-events: none !important;
+        }
+        .visual-inner {
+            transform-box: fill-box;
+            transform-origin: center;
+            transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+            will-change: transform;
+        }
+        .glow-layer {
+            opacity: 0;
+            transition: opacity 0.24s ease;
+            will-change: opacity;
+        }
+
+        /* Hover 仅对内部 visual-inner 做平滑缩放，外层 hitbox-group 绝对静止 */
+        .hitbox-group:hover .visual-inner {
+            transform: scale(1.055);
+        }
+        .hitbox-group:hover .glow-layer {
+            opacity: 0.88;
+        }
+
+        /* 礼物盒盒盖平滑动画 */
+        .gift-lid {
+            transform-box: fill-box;
+            transform-origin: left bottom;
+            transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+            will-change: transform;
+        }
+        .hitbox-group.is-opened .gift-lid {
+            transform: translateY(-16px) rotate(-26deg);
+        }
+
+        /* 顶部紫色星星缓慢呼吸 (只改变 opacity，零重绘抖动) */
+        .star-ambient-glow {
+            animation: starSoftPulse 3.2s ease-in-out infinite alternate;
+            will-change: opacity;
+        }
+        @keyframes starSoftPulse {
+            0% { opacity: 0.32; }
+            100% { opacity: 0.78; }
+        }
+
+        /* 背景粉笔涂鸦静态呼吸 (非交互层) */
+        .chalk-doodle {
+            pointer-events: none;
+            opacity: 0.82;
+        }
+
+        /* 祝福提示条 Toast */
+        #toast {
+            position: fixed;
+            top: 18px;
+            left: 50%;
+            transform: translateX(-50%) translateY(-140%);
+            z-index: 60;
+            background: rgba(20, 24, 38, 0.9);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(253, 224, 71, 0.45);
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+            color: #fef08a;
+            padding: 10px 22px;
+            border-radius: 9999px;
+            font-size: 15px;
+            font-weight: 600;
+            white-space: nowrap;
+            transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+            opacity: 0;
+            pointer-events: none;
+        }
+        #toast.show {
+            transform: translateX(-50%) translateY(0);
+            opacity: 1;
+        }
+
+        /* 顶部轻量提示 */
+        .header-hint {
+            position: fixed;
+            top: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 15;
+            font-size: 12.5px;
+            color: rgba(226, 232, 240, 0.75);
+            background: rgba(15, 20, 34, 0.55);
+            padding: 5px 14px;
+            border-radius: 9999px;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            pointer-events: none;
+            white-space: nowrap;
+        }
+
+        /* 底部玻璃拟态控制栏 */
+        .control-bar {
+            position: fixed;
+            bottom: 14px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 50;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 9px 14px;
+            background: rgba(18, 22, 36, 0.84);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 22px;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+            max-width: calc(100vw - 20px);
+        }
+
+        .ctrl-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 8px 13px;
+            border-radius: 9999px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #f1f5f9;
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            cursor: pointer;
+            transition: background-color 0.2s ease, transform 0.15s ease, border-color 0.2s ease;
+            white-space: nowrap;
+        }
+        .ctrl-btn:hover {
+            background: rgba(255, 255, 255, 0.18);
+        }
+        .ctrl-btn:active {
+            transform: scale(0.96);
+        }
+        .ctrl-btn.active {
+            background: linear-gradient(135deg, #8b5cf6, #ec4899);
+            border-color: rgba(255, 255, 255, 0.45);
+            color: #fff;
+        }
+
+        /* 二级工具条 */
+        .sub-toolbar {
+            position: fixed;
+            bottom: 78px;
+            left: 50%;
+            transform: translateX(-50%) translateY(14px);
+            z-index: 48;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 16px;
+            background: rgba(22, 27, 44, 0.92);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 9999px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+            max-width: calc(100vw - 20px);
+            overflow-x: auto;
+        }
+        .sub-toolbar.open {
+            opacity: 1;
+            pointer-events: auto;
+            transform: translateX(-50%) translateY(0);
+        }
+
+        .color-dot {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: 2px solid rgba(255,255,255,0.35);
+            cursor: pointer;
+            transition: transform 0.15s ease, border-color 0.15s ease;
+            flex-shrink: 0;
+        }
+        .color-dot.selected {
+            transform: scale(1.22);
+            border-color: #fff;
+        }
+
+        .stamp-btn {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: rgba(255,255,255,0.08);
+            border: 1px solid rgba(255,255,255,0.18);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background-color 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+            flex-shrink: 0;
+        }
+        .stamp-btn.selected {
+            background: rgba(253, 224, 71, 0.25);
+            border-color: #fde047;
+            transform: scale(1.12);
+        }
+
+        /* 贴纸装饰层 */
+        #stamp-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 25;
+            pointer-events: none;
+        }
+        #stamp-layer.stamp-active {
+            pointer-events: auto;
+            cursor: copy;
+        }
+        .placed-stamp {
+            position: absolute;
+            transform: translate(-50%, -50%) scale(0);
+            animation: stampPop 0.28s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+            pointer-events: none;
+            font-size: 24px;
+        }
+        @keyframes stampPop {
+            to { transform: translate(-50%, -50%) scale(1); }
+        }
+
+        @media (max-width: 640px) {
+            .ctrl-btn { padding: 7px 10px; font-size: 12px; }
+            .control-bar { gap: 6px; padding: 8px 10px; bottom: 10px; }
+            .sub-toolbar { bottom: 112px; }
+            #stage { padding-bottom: 118px; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header-hint">✨ 点彩色树条弹琴，点紫星放烟花，点礼物拆惊喜</div>
+    <div id="toast">🎄 图图圣诞快乐！这是你做的超棒圣诞树！</div>
+
+    <!-- 背景星空与飘雪画布 -->
+    <canvas id="bg-canvas" class="canvas-layer"></canvas>
+
+    <!-- 主舞台：SVG 忠实还原图图的手工纸条圣诞树 -->
+    <main id="stage">
+        <div class="tree-wrapper">
+            <svg id="tree-svg" class="tree-svg" viewBox="0 0 420 530" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                    <!-- 预渲染柔光滤镜（仅在静态层或预渲染发光层中使用，避免 hover 动态切换） -->
+                    <filter id="blur-glow" x="-40%" y="-40%" width="180%" height="180%">
+                        <feGaussianBlur stdDeviation="8" />
+                    </filter>
+                    <filter id="blur-soft" x="-30%" y="-30%" width="160%" height="160%">
+                        <feGaussianBlur stdDeviation="4" />
+                    </filter>
+                    <linearGradient id="trunk-grad" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stop-color="#8c6239" />
+                        <stop offset="50%" stop-color="#b88856" />
+                        <stop offset="100%" stop-color="#7d5530" />
+                    </linearGradient>
+                </defs>
+
+                <!-- 1. 非交互粉笔涂鸦层（pointer-events: none，永不干扰悬停） -->
+                <g class="chalk-doodle" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                    <!-- 右上白色爱心 -->
+                    <path d="M242,46 C235,30 218,32 222,48 C226,61 242,72 242,72 C242,72 258,61 262,48 C266,32 249,30 242,46 Z"
+                          stroke="rgba(255,255,255,0.88)" stroke-width="3.2" />
+                    <circle cx="242" cy="76" r="4.5" fill="#facc15" />
+                    <!-- 左上角手绘星 -->
+                    <path d="M112,28 L120,44 L138,44 L126,56 L132,74 L112,64 L96,74 L102,56 L88,44 L104,44 Z"
+                          stroke="rgba(226,232,240,0.82)" stroke-width="2.8" />
+                    <!-- 顶部小雪花 -->
+                    <g stroke="rgba(255,255,255,0.6)" stroke-width="2.4">
+                        <line x1="175" y1="54" x2="199" y2="54" />
+                        <line x1="187" y1="42" x2="187" y2="66" />
+                        <line x1="179" y1="46" x2="195" y2="62" />
+                        <line x1="195" y1="46" x2="179" y2="62" />
+                    </g>
+                    <!-- 左侧对勾 (✓) -->
+                    <path d="M46,118 L54,148 L78,104" stroke="rgba(255,255,255,0.75)" stroke-width="3" />
+                    <path d="M84,126 L88,142 L102,118" stroke="rgba(255,255,255,0.65)" stroke-width="2.6" />
+                    <path d="M44,412 L62,448 L82,394" stroke="rgba(255,255,255,0.7)" stroke-width="3.2" />
+                    <!-- 右侧加号 (+) -->
+                    <g stroke="rgba(255,255,255,0.75)" stroke-width="3">
+                        <line x1="340" y1="112" x2="366" y2="112" />
+                        <line x1="353" y1="99" x2="353" y2="125" />
+                        <line x1="322" y1="186" x2="346" y2="186" />
+                        <line x1="334" y1="174" x2="334" y2="198" />
+                        <line x1="292" y1="158" x2="312" y2="158" />
+                        <line x1="302" y1="148" x2="302" y2="168" />
+                    </g>
+                    <!-- 底部中间大对勾 -->
+                    <path d="M210,452 L228,488 L254,430" stroke="rgba(255,255,255,0.68)" stroke-width="3" />
+                    <!-- 散落粉笔小彩点 -->
+                    <circle cx="72" cy="172" r="4.5" fill="#fde047" />
+                    <circle cx="322" cy="148" r="4.5" fill="#fde047" />
+                    <circle cx="46" cy="264" r="4.5" fill="#fde047" />
+                    <circle cx="104" cy="166" r="3.5" fill="#f9a8d4" />
+                    <circle cx="332" cy="400" r="4.5" fill="#fde047" />
+                    <circle cx="148" cy="436" r="4" fill="#f9a8d4" />
+                    <circle cx="88" cy="408" r="4" fill="#fde047" />
+                    <!-- 绕树盘旋的紫色/黄色粉笔波浪线 -->
+                    <path d="M124,200 C92,212 96,240 132,248" stroke="#a855f7" stroke-width="3.8" />
+                    <path d="M294,212 C348,220 356,258 310,272" stroke="#a855f7" stroke-width="3.8" />
+                    <path d="M74,316 C38,332 42,368 88,378" stroke="#a855f7" stroke-width="3.8" />
+                    <path d="M110,168 C140,162 178,168 206,158" stroke="#facc15" stroke-width="3" />
+                    <path d="M262,218 C292,216 324,224 338,242" stroke="#facc15" stroke-width="3" />
+                    <path d="M108,388 C134,398 164,402 182,396" stroke="#a855f7" stroke-width="3.4" />
+                    <path d="M242,402 C268,392 296,396 326,388" stroke="#a855f7" stroke-width="3.4" />
+                </g>
+
+                <!-- 2. 棕色矩形树干 -->
+                <rect x="182" y="382" width="52" height="82" rx="4" fill="url(#trunk-grad)" stroke="#6d4a28" stroke-width="1.5" style="pointer-events:none;" />
+
+                <!-- 3. 8层倾斜彩色纸条 (从下往上 C5 -> C6 音阶，每层均为静止 hitbox + 无指针 visual-inner) -->
+                <g id="tree-strips">
+                    <!-- 第8层 (最底, 最宽红橙, C5) -->
+                    <g class="hitbox-group tree-strip" data-note="523.25" data-color="#f87171" data-idx="0">
+                        <rect class="hit-area" x="42" y="335" width="340" height="42" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="48" y="338" width="328" height="36" rx="4" fill="#f87171" filter="url(#blur-glow)" transform="rotate(2.2 212 356)" />
+                            <rect x="48" y="338" width="328" height="36" rx="4" fill="#e6392e" transform="rotate(2.2 212 356)" />
+                            <circle cx="152" cy="354" r="5" fill="#fbcfe8" />
+                            <ellipse cx="282" cy="358" rx="6.5" ry="7.5" fill="#f9a8d4" />
+                        </g>
+                    </g>
+
+                    <!-- 第7层 (宝蓝, D5) -->
+                    <g class="hitbox-group tree-strip" data-note="587.33" data-color="#60a5fa" data-idx="1">
+                        <rect class="hit-area" x="62" y="299" width="300" height="38" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="66" y="302" width="292" height="34" rx="4" fill="#60a5fa" filter="url(#blur-glow)" transform="rotate(-1.2 212 319)" />
+                            <rect x="66" y="302" width="292" height="34" rx="4" fill="#1d4ed8" transform="rotate(-1.2 212 319)" />
+                            <path d="M98,318 C142,310 184,324 226,314" stroke="#c084fc" stroke-width="2.6" fill="none" stroke-linecap="round" opacity="0.75" />
+                        </g>
+                    </g>
+
+                    <!-- 第6层 (青绿, E5) -->
+                    <g class="hitbox-group tree-strip" data-note="659.25" data-color="#2dd4bf" data-idx="2">
+                        <rect class="hit-area" x="82" y="263" width="264" height="38" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="86" y="266" width="256" height="33" rx="4" fill="#2dd4bf" filter="url(#blur-glow)" transform="rotate(2.8 214 282)" />
+                            <rect x="86" y="266" width="256" height="33" rx="4" fill="#0f9d8a" transform="rotate(2.8 214 282)" />
+                            <path d="M108,274 C146,282 178,268 212,280" stroke="#fde047" stroke-width="2.5" fill="none" stroke-linecap="round" />
+                            <circle cx="244" cy="284" r="5.5" fill="#fde047" />
+                        </g>
+                    </g>
+
+                    <!-- 第5层 (红橙, F5) -->
+                    <g class="hitbox-group tree-strip" data-note="698.46" data-color="#fca5a5" data-idx="3">
+                        <rect class="hit-area" x="100" y="227" width="226" height="38" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="104" y="230" width="218" height="33" rx="4" fill="#fb7185" filter="url(#blur-glow)" transform="rotate(-1.6 213 246)" />
+                            <rect x="104" y="230" width="218" height="33" rx="4" fill="#ef4444" transform="rotate(-1.6 213 246)" />
+                            <ellipse cx="168" cy="246" rx="5.5" ry="6.5" fill="#fbcfe8" />
+                            <circle cx="268" cy="242" r="4.5" fill="#fde047" />
+                        </g>
+                    </g>
+
+                    <!-- 第4层 (宝蓝, G5) -->
+                    <g class="hitbox-group tree-strip" data-note="783.99" data-color="#93c5fd" data-idx="4">
+                        <rect class="hit-area" x="122" y="193" width="178" height="36" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="128" y="196" width="166" height="31" rx="4" fill="#60a5fa" filter="url(#blur-glow)" transform="rotate(2.4 211 211)" />
+                            <rect x="128" y="196" width="166" height="31" rx="4" fill="#2563eb" transform="rotate(2.4 211 211)" />
+                            <path d="M150,210 C186,204 224,218 266,208" stroke="#c084fc" stroke-width="2.6" fill="none" stroke-linecap="round" />
+                        </g>
+                    </g>
+
+                    <!-- 第3层 (亮绿, A5) -->
+                    <g class="hitbox-group tree-strip" data-note="880.00" data-color="#86efac" data-idx="5">
+                        <rect class="hit-area" x="144" y="161" width="130" height="34" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="150" y="164" width="118" height="29" rx="4" fill="#4ade80" filter="url(#blur-glow)" transform="rotate(-3.2 209 178)" />
+                            <rect x="150" y="164" width="118" height="29" rx="4" fill="#2e8b3d" transform="rotate(-3.2 209 178)" />
+                            <circle cx="198" cy="178" r="5" fill="#fbcfe8" />
+                        </g>
+                    </g>
+
+                    <!-- 第2层 (浅青, B5) -->
+                    <g class="hitbox-group tree-strip" data-note="987.77" data-color="#5eead4" data-idx="6">
+                        <rect class="hit-area" x="158" y="135" width="102" height="31" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="164" y="138" width="90" height="26" rx="4" fill="#2dd4bf" filter="url(#blur-glow)" transform="rotate(3.5 209 151)" />
+                            <rect x="164" y="138" width="90" height="26" rx="4" fill="#14a08e" transform="rotate(3.5 209 151)" />
+                            <path d="M174,152 C192,144 218,158 242,148" stroke="#fde047" stroke-width="2.5" fill="none" stroke-linecap="round" />
+                        </g>
+                    </g>
+
+                    <!-- 第1层 (最顶, 冰蓝, C6) -->
+                    <g class="hitbox-group tree-strip" data-note="1046.50" data-color="#bae6fd" data-idx="7">
+                        <rect class="hit-area" x="176" y="109" width="70" height="31" rx="6" />
+                        <g class="visual-inner">
+                            <rect class="glow-layer" x="184" y="114" width="54" height="23" rx="3" fill="#bae6fd" filter="url(#blur-glow)" transform="rotate(-12 211 125)" />
+                            <rect x="184" y="114" width="54" height="23" rx="3" fill="#b8e0f0" transform="rotate(-12 211 125)" />
+                        </g>
+                    </g>
+                </g>
+
+                <!-- 4. 树顶大紫色五角星 (静止圆形碰撞盒 + 预渲染柔和发光层) -->
+                <g id="top-star" class="hitbox-group" transform="translate(206, 80)">
+                    <circle class="hit-area" cx="0" cy="0" r="38" />
+                    <g class="visual-inner">
+                        <!-- 常驻呼吸微光 -->
+                        <circle class="star-ambient-glow" cx="0" cy="0" r="28" fill="#8b5cf6" filter="url(#blur-glow)" />
+                        <!-- Hover 增强金紫光晕 -->
+                        <circle class="glow-layer" cx="0" cy="0" r="34" fill="#c084fc" filter="url(#blur-glow)" />
+                        <polygon points="0,-32 9,-11 31,-9 14,6 19,28 0,16 -19,28 -14,6 -31,-9 -9,-11"
+                                 fill="#8b5cf6" stroke="#ddd6fe" stroke-width="2" stroke-linejoin="round" />
+                        <polygon points="0,-18 5,-5 17,-4 8,4 11,15 0,9 -11,15 -8,4 -17,-4 -5,-5"
+                                 fill="#a78bfa" opacity="0.55" />
+                    </g>
+                </g>
+
+                <!-- 5. 左下角：发光粉笔签名 “图图” (静止碰撞盒) -->
+                <g id="nameplate" class="hitbox-group" transform="translate(46, 450)">
+                    <rect class="hit-area" x="-10" y="-8" width="106" height="58" rx="12" />
+                    <g class="visual-inner">
+                        <rect class="glow-layer" x="-4" y="-2" width="94" height="46" rx="12" fill="#facc15" filter="url(#blur-glow)" />
+                        <rect x="-4" y="-2" width="94" height="46" rx="12" fill="rgba(184, 138, 86, 0.22)" stroke="#facc15" stroke-width="2" stroke-dasharray="4 2" />
+                        <text x="43" y="32" text-anchor="middle" fill="#fde047" font-size="29" font-weight="800"
+                              style="letter-spacing: 6px; font-family: 'Kaiti SC', 'STKaiti', 'KaiTi', 'PingFang SC', serif;">图图</text>
+                    </g>
+                </g>
+
+                <!-- 6. 右下角：两个可爱礼物盒 (静止矩形碰撞盒，彻底杜绝 hover 边缘狂闪) -->
+                <!-- 绿色礼物盒 -->
+                <g id="gift-green" class="hitbox-group" transform="translate(268, 428)">
+                    <rect class="hit-area" x="-8" y="-6" width="58" height="62" rx="8" />
+                    <g class="visual-inner">
+                        <rect class="glow-layer" x="-2" y="12" width="46" height="40" rx="6" fill="#2dd4bf" filter="url(#blur-glow)" />
+                        <rect x="2" y="18" width="38" height="34" rx="3" fill="#0d9488" />
+                        <rect x="17" y="18" width="8" height="34" fill="#facc15" />
+                        <rect x="2" y="32" width="38" height="6" fill="#facc15" />
+                        <g class="gift-lid">
+                            <rect x="-1" y="11" width="44" height="10" rx="2" fill="#0f766e" />
+                            <rect x="17" y="11" width="8" height="10" fill="#fde047" />
+                            <path d="M21,11 C12,-2 4,6 16,11 M21,11 C30,-2 38,6 26,11" fill="none" stroke="#fde047" stroke-width="4" stroke-linecap="round" />
+                        </g>
+                    </g>
+                </g>
+
+                <!-- 橙色礼物盒 -->
+                <g id="gift-orange" class="hitbox-group" transform="translate(318, 428)">
+                    <rect class="hit-area" x="-8" y="-6" width="58" height="62" rx="8" />
+                    <g class="visual-inner">
+                        <rect class="glow-layer" x="-2" y="12" width="46" height="40" rx="6" fill="#fb923c" filter="url(#blur-glow)" />
+                        <rect x="2" y="18" width="38" height="34" rx="3" fill="#f97316" />
+                        <rect x="17" y="18" width="8" height="34" fill="#fde047" />
+                        <rect x="2" y="32" width="38" height="6" fill="#fde047" />
+                        <g class="gift-lid">
+                            <rect x="-1" y="11" width="44" height="10" rx="2" fill="#ea580c" />
+                            <rect x="17" y="11" width="8" height="10" fill="#fef08a" />
+                            <path d="M21,11 C12,-2 4,6 16,11 M21,11 C30,-2 38,6 26,11" fill="none" stroke="#fef08a" stroke-width="4" stroke-linecap="round" />
+                        </g>
+                    </g>
+                </g>
+            </svg>
+        </div>
+    </main>
+
+    <!-- 贴纸装饰层 -->
+    <div id="stamp-layer"></div>
+
+    <!-- 特效粒子画布 (烟花/彩纸/表情) -->
+    <canvas id="fx-canvas" class="canvas-layer"></canvas>
+
+    <!-- 自由粉笔涂鸦画布 -->
+    <canvas id="draw-canvas" class="canvas-layer"></canvas>
+
+    <!-- 二级工具条：粉笔颜色 -->
+    <div id="chalk-toolbar" class="sub-toolbar">
+        <span class="text-xs text-slate-300 font-medium whitespace-nowrap">粉笔:</span>
+        <button class="color-dot selected" data-color="#f9a8d4" style="background:#f9a8d4;"></button>
+        <button class="color-dot" data-color="#fde047" style="background:#fde047;"></button>
+        <button class="color-dot" data-color="#c084fc" style="background:#c084fc;"></button>
+        <button class="color-dot" data-color="#ffffff" style="background:#ffffff;"></button>
+        <button class="color-dot" data-color="#67e8f9" style="background:#67e8f9;"></button>
+        <button id="btn-clear-draw" class="ctrl-btn text-xs py-1 px-3">🧹 擦除涂鸦</button>
+    </div>
+
+    <!-- 二级工具条：挂装饰贴纸 -->
+    <div id="stamp-toolbar" class="sub-toolbar">
+        <span class="text-xs text-slate-300 font-medium whitespace-nowrap">点击画面贴上:</span>
+        <button class="stamp-btn selected" data-stamp="⭐">⭐</button>
+        <button class="stamp-btn" data-stamp="💖">💖</button>
+        <button class="stamp-btn" data-stamp="🔔">🔔</button>
+        <button class="stamp-btn" data-stamp="❄️">❄️</button>
+        <button class="stamp-btn" data-stamp="🟡">🟡</button>
+    </div>
+
+    <!-- 底部主控制栏 -->
+    <nav class="control-bar" aria-label="控制栏">
+        <button id="btn-music" class="ctrl-btn">🎵 演奏铃儿响叮当</button>
+        <button id="btn-chalk" class="ctrl-btn">🖍️ 粉笔涂鸦</button>
+        <button id="btn-stamp" class="ctrl-btn">🎨 挂装饰</button>
+        <button id="btn-snow" class="ctrl-btn">❄️ 下雪开关</button>
+        <button id="btn-clear" class="ctrl-btn">🧹 清除涂鸦/贴纸</button>
+    </nav>
+
+    <script>
+        /* =========================================================
+           1. Web Audio API 木琴/八音盒音效合成
+           ========================================================= */
+        let audioCtx = null;
+        function ensureAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playChime(freq, duration = 0.62, volume = 0.2) {
+            try {
+                ensureAudio();
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const overtone = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                const oGain = audioCtx.createGain();
+
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, now);
+                overtone.type = 'triangle';
+                overtone.frequency.setValueAtTime(freq * 2, now);
+
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+                oGain.gain.setValueAtTime(0.001, now);
+                oGain.gain.exponentialRampToValueAtTime(volume * 0.22, now + 0.01);
+                oGain.gain.exponentialRampToValueAtTime(0.001, now + duration * 0.45);
+
+                osc.connect(gain);
+                overtone.connect(oGain);
+                oGain.connect(gain);
+                gain.connect(audioCtx.destination);
+
+                osc.start(now);
+                overtone.start(now);
+                osc.stop(now + duration + 0.04);
+                overtone.stop(now + duration + 0.04);
+            } catch (e) {}
+        }
+
+        function playChord(freqs = [523.25, 659.25, 783.99, 1046.5]) {
+            freqs.forEach((f, i) => setTimeout(() => playChime(f, 0.85, 0.14), i * 70));
+        }
+
+        function playGiftPop() {
+            try {
+                ensureAudio();
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(240, now);
+                osc.frequency.exponentialRampToValueAtTime(680, now + 0.11);
+                gain.gain.setValueAtTime(0.22, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now);
+                osc.stop(now + 0.25);
+                setTimeout(() => playChord([587.33, 783.99, 987.77]), 80);
+            } catch (e) {}
+        }
+
+        /* =========================================================
+           2. 提示条 Toast
+           ========================================================= */
+        const toastEl = document.getElementById('toast');
+        let toastTimer = null;
+        function showToast(msg, duration = 2400) {
+            toastEl.textContent = msg;
+            toastEl.classList.add('show');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => toastEl.classList.remove('show'), duration);
+        }
+
+        /* =========================================================
+           3. 背景星空与飘雪 (bg-canvas)
+           ========================================================= */
+        const bgCanvas = document.getElementById('bg-canvas');
+        const bgCtx = bgCanvas.getContext('2d');
+        const fxCanvas = document.getElementById('fx-canvas');
+        const fxCtx = fxCanvas.getContext('2d');
+        const drawCanvas = document.getElementById('draw-canvas');
+        const drawCtx = drawCanvas.getContext('2d');
+
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        let snowEnabled = true;
+        const stars = [];
+        const snowflakes = [];
+
+        function resizeCanvases() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            [bgCanvas, fxCanvas, drawCanvas].forEach(c => {
+                c.width = width;
+                c.height = height;
+            });
+            initStars();
+            initSnow();
+        }
+
+        function initStars() {
+            stars.length = 0;
+            const count = Math.min(90, Math.floor((width * height) / 14000));
+            for (let i = 0; i < count; i++) {
+                stars.push({
+                    x: Math.random() * width,
+                    y: Math.random() * height,
+                    r: Math.random() * 1.4 + 0.4,
+                    phase: Math.random() * Math.PI * 2,
+                    speed: Math.random() * 0.02 + 0.008
+                });
+            }
+        }
+
+        function initSnow() {
+            snowflakes.length = 0;
+            if (!snowEnabled) return;
+            for (let i = 0; i < 48; i++) {
+                snowflakes.push({
+                    x: Math.random() * width,
+                    y: Math.random() * height,
+                    r: Math.random() * 2.5 + 1.1,
+                    vy: Math.random() * 1.1 + 0.45,
+                    vx: Math.random() * 0.6 - 0.3,
+                    alpha: Math.random() * 0.55 + 0.25
+                });
+            }
+        }
+
+        function drawBackground() {
+            bgCtx.clearRect(0, 0, width, height);
+            stars.forEach(s => {
+                s.phase += s.speed;
+                const a = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(s.phase));
+                bgCtx.fillStyle = `rgba(255,255,255,${a})`;
+                bgCtx.beginPath();
+                bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+                bgCtx.fill();
+            });
+            snowflakes.forEach(f => {
+                f.y += f.vy;
+                f.x += f.vx + Math.sin(f.y * 0.01) * 0.25;
+                if (f.y > height + 8) { f.y = -8; f.x = Math.random() * width; }
+                if (f.x > width + 8) f.x = -8;
+                if (f.x < -8) f.x = width + 8;
+                bgCtx.fillStyle = `rgba(241,245,249,${f.alpha})`;
+                bgCtx.beginPath();
+                bgCtx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+                bgCtx.fill();
+            });
+        }
+
+        /* =========================================================
+           4. 粒子特效 (fx-canvas)
+           ========================================================= */
+        const particles = [];
+        function spawnBurst(x, y, colors = ['#fde047', '#c084fc', '#fff'], count = 24, speed = 4.8) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const v = (Math.random() * 0.7 + 0.3) * speed;
+                particles.push({
+                    type: 'dot', x, y,
+                    vx: Math.cos(angle) * v, vy: Math.sin(angle) * v - 0.8,
+                    r: Math.random() * 3.2 + 1.4,
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    alpha: 1, decay: Math.random() * 0.018 + 0.014, gravity: 0.075
+                });
+            }
+        }
+
+        function spawnGiftSurprise(x, y) {
+            const emojis = ['🎄', '🎁', '✨', '⭐', '❄️', '💖'];
+            for (let i = 0; i < 10; i++) {
+                const angle = -Math.PI / 2 + (Math.random() - 0.5) * 1.25;
+                const v = Math.random() * 5.2 + 4.2;
+                particles.push({
+                    type: 'emoji',
+                    text: emojis[Math.floor(Math.random() * emojis.length)],
+                    x, y, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v,
+                    size: Math.random() * 10 + 20, angle: 0, rot: (Math.random() - 0.5) * 0.14,
+                    alpha: 1, decay: 0.012, gravity: 0.12
+                });
+            }
+            spawnBurst(x, y, ['#facc15', '#2dd4bf', '#fb923c', '#f472b6'], 32, 6.2);
+        }
+
+        function drawFX() {
+            fxCtx.clearRect(0, 0, width, height);
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += p.gravity;
+                p.vx *= 0.985;
+                p.alpha -= p.decay;
+                if (p.alpha <= 0) { particles.splice(i, 1); continue; }
+
+                fxCtx.save();
+                fxCtx.globalAlpha = p.alpha;
+                if (p.type === 'emoji') {
+                    p.angle += p.rot;
+                    fxCtx.translate(p.x, p.y);
+                    fxCtx.rotate(p.angle);
+                    fxCtx.font = `${p.size}px sans-serif`;
+                    fxCtx.textAlign = 'center';
+                    fxCtx.textBaseline = 'middle';
+                    fxCtx.fillText(p.text, 0, 0);
+                } else {
+                    fxCtx.fillStyle = p.color;
+                    fxCtx.beginPath();
+                    fxCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+                    fxCtx.fill();
+                }
+                fxCtx.restore();
+            }
+        }
+
+        function animate() {
+            drawBackground();
+            drawFX();
+            requestAnimationFrame(animate);
+        }
+
+        /* =========================================================
+           5. 平滑 Web Animations API 弹跳 (零 CSS class 切换闪烁)
+           ========================================================= */
+        function pulseVisual(visualEl, scaleTarget = 1.1, duration = 300) {
+            if (!visualEl || !visualEl.animate) return;
+            visualEl.animate([
+                { transform: 'scale(1)' },
+                { transform: `scale(${scaleTarget})`, offset: 0.35 },
+                { transform: 'scale(1)' }
+            ], {
+                duration,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
+            });
+        }
+
+        const strips = Array.from(document.querySelectorAll('.tree-strip'));
+        function triggerStrip(stripEl) {
+            const freq = parseFloat(stripEl.dataset.note);
+            const color = stripEl.dataset.color || '#fde047';
+            playChime(freq, 0.65, 0.18);
+
+            const visual = stripEl.querySelector('.visual-inner');
+            const glow = stripEl.querySelector('.glow-layer');
+            pulseVisual(visual, 1.07, 280);
+            if (glow && glow.animate) {
+                glow.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 420, easing: 'ease-out' });
+            }
+
+            const rect = stripEl.getBoundingClientRect();
+            spawnBurst(rect.left + rect.width / 2, rect.top + rect.height / 2, [color, '#fde047', '#fff'], 14, 3.8);
+        }
+
+        strips.forEach(s => s.addEventListener('click', () => triggerStrip(s)));
+
+        // 顶部紫星点击：和弦 + 金紫烟花 + 光波点亮整棵树
+        const topStar = document.getElementById('top-star');
+        topStar.addEventListener('click', () => {
+            playChord([523.25, 659.25, 783.99, 1046.5]);
+            pulseVisual(topStar.querySelector('.visual-inner'), 1.24, 460);
+
+            const rect = topStar.getBoundingClientRect();
+            spawnBurst(rect.left + rect.width / 2, rect.top + rect.height / 2, ['#fde047', '#c084fc', '#fff'], 42, 6.2);
+
+            [...strips].reverse().forEach((s, i) => {
+                setTimeout(() => {
+                    pulseVisual(s.querySelector('.visual-inner'), 1.05, 240);
+                    const g = s.querySelector('.glow-layer');
+                    if (g && g.animate) g.animate([{ opacity: 0.9 }, { opacity: 0 }], { duration: 360 });
+                }, i * 60);
+            });
+        });
+
+        // 礼物盒点击
+        const blessings = [
+            '🎁 哇！拆开了一份神秘圣诞礼物！',
+            '🎄 图图圣诞快乐！天天开心！',
+            '✨ 你做的圣诞树真是最棒的魔法树！'
+        ];
+        ['gift-green', 'gift-orange'].forEach(id => {
+            const box = document.getElementById(id);
+            box.addEventListener('click', () => {
+                playGiftPop();
+                pulseVisual(box.querySelector('.visual-inner'), 1.1, 320);
+                box.classList.add('is-opened');
+                const rect = box.getBoundingClientRect();
+                spawnGiftSurprise(rect.left + rect.width / 2, rect.top + 12);
+                showToast(blessings[Math.floor(Math.random() * blessings.length)], 2400);
+                setTimeout(() => box.classList.remove('is-opened'), 1300);
+            });
+        });
+
+        // “图图”签名点击
+        const nameplate = document.getElementById('nameplate');
+        nameplate.addEventListener('click', () => {
+            playChord([587.33, 739.99, 880, 1174.66]);
+            pulseVisual(nameplate.querySelector('.visual-inner'), 1.12, 340);
+            const rect = nameplate.getBoundingClientRect();
+            spawnBurst(rect.left + rect.width / 2, rect.top + rect.height / 2, ['#fde047', '#facc15', '#fff'], 36, 5.5);
+            showToast('图图，圣诞快乐！🎄✨', 2800);
+        });
+
+        /* =========================================================
+           6. 自动演奏《铃儿响叮当》
+           ========================================================= */
+        const jingleBells = [
+            [2, 260], [2, 260], [2, 500],
+            [2, 260], [2, 260], [2, 500],
+            [2, 260], [4, 260], [0, 320], [1, 200], [2, 720],
+            [3, 260], [3, 260], [3, 340], [3, 180],
+            [3, 260], [2, 260], [2, 260], [2, 180], [2, 180],
+            [2, 260], [1, 260], [1, 260], [2, 260], [1, 460], [4, 460]
+        ];
+        let isPlaying = false, musicTimer = null, musicIdx = 0;
+        const btnMusic = document.getElementById('btn-music');
+
+        function playNextNote() {
+            if (!isPlaying) return;
+            const [idx, dur] = jingleBells[musicIdx];
+            triggerStrip(strips[idx]);
+            musicIdx = (musicIdx + 1) % jingleBells.length;
+            musicTimer = setTimeout(playNextNote, dur);
+        }
+
+        btnMusic.addEventListener('click', () => {
+            isPlaying = !isPlaying;
+            btnMusic.classList.toggle('active', isPlaying);
+            btnMusic.textContent = isPlaying ? '⏸️ 暂停演奏' : '🎵 演奏铃儿响叮当';
+            if (isPlaying) { musicIdx = 0; playNextNote(); }
+            else clearTimeout(musicTimer);
+        });
+
+        /* =========================================================
+           7. 粉笔涂鸦 & 挂装饰 & 下雪开关 & 清除
+           ========================================================= */
+        const btnChalk = document.getElementById('btn-chalk');
+        const chalkToolbar = document.getElementById('chalk-toolbar');
+        const btnStamp = document.getElementById('btn-stamp');
+        const stampToolbar = document.getElementById('stamp-toolbar');
+        const stampLayer = document.getElementById('stamp-layer');
+
+        let chalkMode = false, isDrawing = false, chalkColor = '#f9a8d4', lastX = 0, lastY = 0;
+        let stampMode = false, currentStamp = '⭐';
+
+        function setChalkMode(active) {
+            chalkMode = active;
+            btnChalk.classList.toggle('active', active);
+            drawCanvas.classList.toggle('drawing-active', active);
+            chalkToolbar.classList.toggle('open', active);
+            if (active) setStampMode(false);
+        }
+        function setStampMode(active) {
+            stampMode = active;
+            btnStamp.classList.toggle('active', active);
+            stampLayer.classList.toggle('stamp-active', active);
+            stampToolbar.classList.toggle('open', active);
+            if (active) setChalkMode(false);
+        }
+
+        btnChalk.addEventListener('click', () => setChalkMode(!chalkMode));
+        btnStamp.addEventListener('click', () => setStampMode(!stampMode));
+
+        document.querySelectorAll('.color-dot').forEach(dot => {
+            dot.addEventListener('click', () => {
+                document.querySelectorAll('.color-dot').forEach(d => d.classList.remove('selected'));
+                dot.classList.add('selected');
+                chalkColor = dot.dataset.color;
+            });
+        });
+
+        document.querySelectorAll('.stamp-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.stamp-btn').forEach(b => b.classList.remove('selected'));
+                btn.classList.add('selected');
+                currentStamp = btn.dataset.stamp;
+            });
+        });
+
+        document.getElementById('btn-clear-draw').addEventListener('click', () => {
+            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+        });
+
+        document.getElementById('btn-snow').addEventListener('click', (e) => {
+            snowEnabled = !snowEnabled;
+            e.currentTarget.textContent = snowEnabled ? '❄️ 下雪开关' : '❄️ 已关雪';
+            initSnow();
+        });
+
+        document.getElementById('btn-clear').addEventListener('click', () => {
+            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+            stampLayer.innerHTML = '';
+            showToast('✨ 已清除涂鸦和贴纸', 1800);
+        });
+
+        function getPos(e) {
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            return { x: clientX, y: clientY };
+        }
+        drawCanvas.addEventListener('mousedown', e => {
+            if (!chalkMode) return;
+            isDrawing = true;
+            const p = getPos(e); lastX = p.x; lastY = p.y;
+        });
+        drawCanvas.addEventListener('mousemove', e => {
+            if (!isDrawing || !chalkMode) return;
+            const p = getPos(e);
+            drawCtx.save();
+            drawCtx.strokeStyle = chalkColor;
+            drawCtx.lineWidth = 4.5;
+            drawCtx.lineCap = 'round';
+            drawCtx.lineJoin = 'round';
+            drawCtx.beginPath();
+            drawCtx.moveTo(lastX, lastY);
+            drawCtx.lineTo(p.x, p.y);
+            drawCtx.stroke();
+            drawCtx.restore();
+            lastX = p.x; lastY = p.y;
+        });
+        window.addEventListener('mouseup', () => isDrawing = false);
+        drawCanvas.addEventListener('touchstart', e => {
+            if (!chalkMode) return;
+            isDrawing = true;
+            const p = getPos(e); lastX = p.x; lastY = p.y;
+        }, { passive: false });
+        drawCanvas.addEventListener('touchmove', e => {
+            if (!isDrawing || !chalkMode) return;
+            e.preventDefault();
+            const p = getPos(e);
+            drawCtx.save();
+            drawCtx.strokeStyle = chalkColor;
+            drawCtx.lineWidth = 4.5;
+            drawCtx.lineCap = 'round';
+            drawCtx.lineJoin = 'round';
+            drawCtx.beginPath();
+            drawCtx.moveTo(lastX, lastY);
+            drawCtx.lineTo(p.x, p.y);
+            drawCtx.stroke();
+            drawCtx.restore();
+            lastX = p.x; lastY = p.y;
+        }, { passive: false });
+        window.addEventListener('touchend', () => isDrawing = false);
+
+        stampLayer.addEventListener('click', e => {
+            if (!stampMode) return;
+            const el = document.createElement('span');
+            el.className = 'placed-stamp';
+            el.textContent = currentStamp;
+            el.style.left = `${e.clientX}px`;
+            el.style.top = `${e.clientY}px`;
+            stampLayer.appendChild(el);
+            playChime(660 + Math.random() * 220, 0.25, 0.14);
+            spawnBurst(e.clientX, e.clientY, ['#fde047', '#f9a8d4', '#fff'], 10, 3);
+        });
+
+        window.addEventListener('resize', resizeCanvases);
+        window.onload = () => {
+            resizeCanvases();
+            animate();
+        };
+    </script>
+</body>
+</html>
